@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 
 	"github.com/grafana/sobek"
 	"github.com/mmcdole/gofeed"
@@ -11,6 +13,17 @@ import (
 const script = `
 function filter(items) {
 	return items.filter(item => item.Title.match(/title/i))
+}
+
+function process() {
+	const rawBody = fetch("https://fakestoreapi.com/users")
+	const users = JSON.parse(rawBody)
+	return users.
+		filter(user => user.id !== 1).
+		map(user => ({
+				Title: user.id.toString() + " " + user.email,
+				Link: user.username + "@" + user.password,
+		}))
 }
 `
 
@@ -31,6 +44,19 @@ var items = []*gofeed.Item{
 
 func main() {
 	vm := sobek.New()
+	console := vm.NewObject()
+	console.Set("log", func(v any) {
+		fmt.Println(v)
+	})
+	vm.Set("console", console)
+	vm.Set("fetch", func(url string) string {
+		resp, _ := http.Get(url)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+
+		return string(body)
+	})
+
 	if _, err := vm.RunScript("script", script); err != nil {
 		log.Fatal().Err(err).Msg("run script")
 	}
@@ -38,13 +64,27 @@ func main() {
 	if !ok {
 		log.Fatal().Msg("not a function")
 	}
-
-	res, err := filter(sobek.Undefined(), vm.ToValue(items))
-	if err != nil {
-		panic(err)
+	process, ok := sobek.AssertFunction(vm.Get("process"))
+	if !ok {
+		log.Fatal().Msg("not a function")
 	}
-	result := res.Export()
+
+	filterResult, err := filter(sobek.Undefined(), vm.ToValue(items))
+	if err != nil {
+		log.Fatal().Err(err).Msg("call filter")
+	}
+	result := filterResult.Export()
 	resultItems := result.([]any)
+	for i, value := range resultItems {
+		fmt.Printf("%d %+v\n", i, value)
+	}
+
+	processResult, err := process(sobek.Undefined())
+	if err != nil {
+		log.Fatal().Err(err).Msg("call process")
+	}
+	result = processResult.Export()
+	resultItems = result.([]any)
 	for i, value := range resultItems {
 		fmt.Printf("%d %+v\n", i, value)
 	}
